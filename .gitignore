@@ -1,0 +1,22 @@
+# Datos locales - se descargan con setup.py, no van al repo
+data/raw/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Entornos
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
