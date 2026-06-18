@@ -38,13 +38,40 @@ FILES = {
     "keywords.json":        f"{BASE_REPOE}/keywords.json",
     "stats_by_file.json":   f"{BASE_REPOE}/stats_by_file.json",
     "tags.json":            f"{BASE_REPOE}/tags.json",
-    # pob-data — datos curados a mano por el equipo de Path of Building
-    "pob_Gems.json":        f"{BASE_POBDATA}/Gems.json",
-    "pob_ModItem.json":     f"{BASE_POBDATA}/ModItem.json",
-    "pob_ModJewel.json":    f"{BASE_POBDATA}/ModJewel.json",
-    "pob_ModRunes.json":    f"{BASE_POBDATA}/ModRunes.json",
-    "pob_ModCorrupted.json":f"{BASE_POBDATA}/ModCorrupted.json",
-    "pob_SkillStatMap.json":f"{BASE_POBDATA}/SkillStatMap.json",
+    # pob-data — datos curados por el equipo de Path of Building
+    "pob_Gems.json":              f"{BASE_POBDATA}/Gems.json",
+    "pob_ModItem.json":           f"{BASE_POBDATA}/ModItem.json",
+    "pob_ModJewel.json":          f"{BASE_POBDATA}/ModJewel.json",
+    "pob_ModRunes.json":          f"{BASE_POBDATA}/ModRunes.json",
+    "pob_ModCorrupted.json":      f"{BASE_POBDATA}/ModCorrupted.json",
+    "pob_ModCharm.json":          f"{BASE_POBDATA}/ModCharm.json",
+    "pob_ModFlask.json":          f"{BASE_POBDATA}/ModFlask.json",
+    "pob_ModItemExclusive.json":  f"{BASE_POBDATA}/ModItemExclusive.json",
+    "pob_SkillStatMap.json":      f"{BASE_POBDATA}/SkillStatMap.json",
+    # pob-data Skills — stats REALES por nivel (actives + supports)
+    "pob_skills_act_int.json":    f"{BASE_POBDATA}/Skills/act_int.json",
+    "pob_skills_act_str.json":    f"{BASE_POBDATA}/Skills/act_str.json",
+    "pob_skills_act_dex.json":    f"{BASE_POBDATA}/Skills/act_dex.json",
+    "pob_skills_sup_int.json":    f"{BASE_POBDATA}/Skills/sup_int.json",
+    "pob_skills_sup_str.json":    f"{BASE_POBDATA}/Skills/sup_str.json",
+    "pob_skills_sup_dex.json":    f"{BASE_POBDATA}/Skills/sup_dex.json",
+    "pob_skills_other.json":      f"{BASE_POBDATA}/Skills/other.json",
+    # pob-data Uniques — mods REALES de todos los items únicos
+    "pob_uniq_amulet.json":       f"{BASE_POBDATA}/Uniques/amulet.json",
+    "pob_uniq_belt.json":         f"{BASE_POBDATA}/Uniques/belt.json",
+    "pob_uniq_body.json":         f"{BASE_POBDATA}/Uniques/body.json",
+    "pob_uniq_boots.json":        f"{BASE_POBDATA}/Uniques/boots.json",
+    "pob_uniq_gloves.json":       f"{BASE_POBDATA}/Uniques/gloves.json",
+    "pob_uniq_helmet.json":       f"{BASE_POBDATA}/Uniques/helmet.json",
+    "pob_uniq_jewel.json":        f"{BASE_POBDATA}/Uniques/jewel.json",
+    "pob_uniq_ring.json":         f"{BASE_POBDATA}/Uniques/ring.json",
+    "pob_uniq_sceptre.json":      f"{BASE_POBDATA}/Uniques/sceptre.json",
+    "pob_uniq_staff.json":        f"{BASE_POBDATA}/Uniques/staff.json",
+    "pob_uniq_wand.json":         f"{BASE_POBDATA}/Uniques/wand.json",
+    "pob_uniq_shield.json":       f"{BASE_POBDATA}/Uniques/shield.json",
+    "pob_uniq_focus.json":        f"{BASE_POBDATA}/Uniques/focus.json",
+    "pob_uniq_flask.json":        f"{BASE_POBDATA}/Uniques/flask.json",
+    "pob_uniq_jewel_special.json":f"{BASE_POBDATA}/Uniques/Special/jewel.json",
 }
 
 
@@ -157,6 +184,29 @@ CREATE TABLE IF NOT EXISTS pob_gems (
     tags        TEXT,               -- JSON array
     quality_type TEXT,
     per_level   TEXT,               -- JSON: {level: {stats}}
+    raw         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pob_skills (
+    id              TEXT PRIMARY KEY,   -- e.g. SupportControlledDestructionPlayer
+    name            TEXT NOT NULL,
+    is_support      INTEGER,            -- 0/1
+    color           INTEGER,            -- 1=str 2=dex 3=int
+    description     TEXT,
+    require_types   TEXT,               -- JSON array de skill types requeridos
+    constant_stats  TEXT,               -- JSON: [[stat_id, value], ...] — stats fijos
+    incr_effect     REAL,               -- incrementalEffectiveness (escala por nivel)
+    levels          TEXT,               -- JSON array: [{actorLevel, stats...}]
+    raw             TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pob_uniques (
+    id          TEXT PRIMARY KEY,   -- nombre del unique
+    name        TEXT NOT NULL,
+    slot        TEXT,               -- body/helmet/gloves/boots/ring/amulet/belt/weapon
+    base        TEXT,               -- base item name
+    mods        TEXT,               -- JSON array de strings legibles
+    reqs        TEXT,               -- JSON: {level, str, dex, int}
     raw         TEXT
 );
 
@@ -306,6 +356,8 @@ def ingest_keywords(cur):
 
 
 def ingest_pob_mods(cur):
+    # Formato POB: dict cuya clave ES el mod_id
+    # Campos: affix, type, level, weightKey, weightVal, modTags, "1"/"2"/... = texto legible
     sources = {
         "ModItem":      "pob_ModItem.json",
         "ModJewel":     "pob_ModJewel.json",
@@ -318,26 +370,22 @@ def ingest_pob_mods(cur):
             data = load(filename)
         except FileNotFoundError:
             continue
-        rows = []
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            items = list(data.values())
-        else:
+        if not isinstance(data, dict):
             continue
-
-        for m in items:
+        rows = []
+        for mod_id, m in data.items():
             if not isinstance(m, dict):
                 continue
-            mod_id = m.get("id") or m.get("Id") or f"{source_name}_{total}"
+            # stats = líneas numéricas "1", "2", etc.
+            stats = [v for k, v in m.items() if k.isdigit()]
             rows.append((
                 f"{source_name}_{mod_id}",
                 source_name,
-                m.get("name") or m.get("Name", ""),
-                m.get("type") or m.get("Type", ""),
-                m.get("affix") or m.get("Affix", ""),
-                m.get("level") or m.get("Level") or 0,
-                json.dumps(m.get("stats") or m.get("Stats") or []),
+                mod_id,
+                m.get("type", ""),
+                m.get("affix", ""),
+                m.get("level") or 0,
+                json.dumps(stats),
                 json.dumps(m),
             ))
         cur.executemany(
@@ -345,6 +393,100 @@ def ingest_pob_mods(cur):
         )
         total += len(rows)
     print(f"  pob_mods:   {total} filas")
+
+
+def ingest_pob_skills(cur):
+    """Skills de POB con stats REALES por nivel (actives y supports)."""
+    sources = [
+        "pob_skills_act_int.json", "pob_skills_act_str.json", "pob_skills_act_dex.json",
+        "pob_skills_sup_int.json", "pob_skills_sup_str.json", "pob_skills_sup_dex.json",
+        "pob_skills_other.json",
+    ]
+    total = 0
+    for fname in sources:
+        try:
+            data = load(fname)
+        except FileNotFoundError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        rows = []
+        for skill_id, s in data.items():
+            if not isinstance(s, dict):
+                continue
+            stat_sets = s.get("statSets", [])
+            ss0 = stat_sets[0] if stat_sets else {}
+            rows.append((
+                skill_id,
+                s.get("name", skill_id),
+                1 if s.get("support") else 0,
+                s.get("color", 0),
+                s.get("description", ""),
+                json.dumps(s.get("requireSkillTypes", [])),
+                json.dumps(ss0.get("constantStats", [])),
+                ss0.get("incrementalEffectiveness", 0.0),
+                json.dumps(ss0.get("levels", [])),
+                json.dumps(s),
+            ))
+        cur.executemany(
+            "INSERT OR REPLACE INTO pob_skills VALUES (?,?,?,?,?,?,?,?,?,?)", rows
+        )
+        total += len(rows)
+    print(f"  pob_skills: {total} filas")
+
+
+def ingest_pob_uniques(cur):
+    """Uniques de POB con mods REALES."""
+    slots = [
+        ("amulet",  "pob_uniq_amulet.json"),
+        ("belt",    "pob_uniq_belt.json"),
+        ("body",    "pob_uniq_body.json"),
+        ("boots",   "pob_uniq_boots.json"),
+        ("gloves",  "pob_uniq_gloves.json"),
+        ("helmet",  "pob_uniq_helmet.json"),
+        ("jewel",   "pob_uniq_jewel.json"),
+        ("ring",    "pob_uniq_ring.json"),
+        ("sceptre", "pob_uniq_sceptre.json"),
+        ("staff",   "pob_uniq_staff.json"),
+        ("wand",    "pob_uniq_wand.json"),
+        ("shield",  "pob_uniq_shield.json"),
+        ("focus",   "pob_uniq_focus.json"),
+        ("flask",   "pob_uniq_flask.json"),
+        ("jewel_special", "pob_uniq_jewel_special.json"),
+    ]
+    total = 0
+    for slot, fname in slots:
+        try:
+            data = load(fname)
+        except FileNotFoundError:
+            continue
+        if not isinstance(data, list):
+            continue
+        rows = []
+        for u in data:
+            if not isinstance(u, dict):
+                continue
+            name = u.get("name", "")
+            # mods: combinar implicitMods + explicitMods como texto
+            mods = []
+            for m in u.get("implicitMods", []):
+                mods.append(str(m))
+            for m in u.get("explicitMods", []):
+                mods.append(str(m))
+            rows.append((
+                f"{slot}_{name}",
+                name,
+                slot,
+                u.get("base", u.get("baseName", "")),
+                json.dumps(mods),
+                json.dumps(u.get("reqs", {})),
+                json.dumps(u),
+            ))
+        cur.executemany(
+            "INSERT OR REPLACE INTO pob_uniques VALUES (?,?,?,?,?,?,?)", rows
+        )
+        total += len(rows)
+    print(f"  pob_uniques:{total} filas")
 
 
 def ingest_pob_gems(cur):
@@ -394,11 +536,13 @@ def build_db():
     ingest_keywords(cur)
     ingest_pob_mods(cur)
     ingest_pob_gems(cur)
+    ingest_pob_skills(cur)
+    ingest_pob_uniques(cur)
 
     import datetime
     cur.execute("INSERT OR REPLACE INTO meta VALUES ('built_at', ?)",
-                (datetime.datetime.utcnow().isoformat(),))
-    cur.execute("INSERT OR REPLACE INTO meta VALUES ('repoe_version', '4.5.2.1.2')",)
+                (datetime.datetime.now(datetime.timezone.utc).isoformat(),))
+    cur.execute("INSERT OR REPLACE INTO meta VALUES ('repoe_version', '4.5.2.1.2')")
     con.commit()
     con.close()
     size_mb = DB_PATH.stat().st_size / 1024 / 1024
